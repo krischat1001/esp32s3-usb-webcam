@@ -274,7 +274,7 @@ void app_main(void)
         .frame_cb_arg = NULL,
     };
 
+    start_webserver();
     ESP_ERROR_CHECK(uvc_streaming_config(&uvc_config));
     ESP_ERROR_CHECK(usb_streaming_start());
-    start_webserver();
 }
