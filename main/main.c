@@ -129,6 +129,7 @@ static esp_err_t stream_handler(httpd_req_t *req)
 #define LOG_BUF_SIZE 8192
 static char s_log_buf[LOG_BUF_SIZE];
 static size_t s_log_pos = 0;
+static bool s_log_wrapped = false;
 static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
 static vprintf_like_t s_orig_vprintf = NULL;
 
@@ -146,6 +147,9 @@ static int log_vprintf(const char *fmt, va_list args)
         for (size_t i = 0; i < copy_len; i++) {
             s_log_buf[s_log_pos] = tmp[i];
             s_log_pos = (s_log_pos + 1) % LOG_BUF_SIZE;
+            if (s_log_pos == 0) {
+                s_log_wrapped = true;
+            }
         }
         portEXIT_CRITICAL(&s_log_lock);
     }
@@ -159,14 +163,20 @@ static esp_err_t logs_handler(httpd_req_t *req)
     if (!out) {
         return ESP_ERR_NO_MEM;
     }
+    size_t total = 0;
     portENTER_CRITICAL(&s_log_lock);
     size_t pos = s_log_pos;
-    memcpy(out, s_log_buf + pos, LOG_BUF_SIZE - pos);
-    memcpy(out + (LOG_BUF_SIZE - pos), s_log_buf, pos);
+    if (s_log_wrapped) {
+        memcpy(out, s_log_buf + pos, LOG_BUF_SIZE - pos);
+        memcpy(out + (LOG_BUF_SIZE - pos), s_log_buf, pos);
+        total = LOG_BUF_SIZE;
+    } else {
+        memcpy(out, s_log_buf, pos);
+        total = pos;
+    }
     portEXIT_CRITICAL(&s_log_lock);
-    out[LOG_BUF_SIZE] = '\0';
 
-    httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_send(req, out, total);
     free(out);
     return ESP_OK;
 }
