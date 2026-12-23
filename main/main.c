@@ -8,6 +8,8 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "esp_http_server.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
 #include "usb_stream.h"
 
 #define WIFI_SSID "LSKC1_new"
@@ -124,6 +126,96 @@ static esp_err_t stream_handler(httpd_req_t *req)
     return res;
 }
 
+#define LOG_BUF_SIZE 8192
+static char s_log_buf[LOG_BUF_SIZE];
+static size_t s_log_pos = 0;
+static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_orig_vprintf = NULL;
+
+static int log_vprintf(const char *fmt, va_list args)
+{
+    char tmp[256];
+    va_list args_copy;
+    va_copy(args_copy, args);
+    int len = vsnprintf(tmp, sizeof(tmp), fmt, args_copy);
+    va_end(args_copy);
+
+    if (len > 0) {
+        size_t copy_len = (size_t)len < sizeof(tmp) ? (size_t)len : sizeof(tmp) - 1;
+        portENTER_CRITICAL(&s_log_lock);
+        for (size_t i = 0; i < copy_len; i++) {
+            s_log_buf[s_log_pos] = tmp[i];
+            s_log_pos = (s_log_pos + 1) % LOG_BUF_SIZE;
+        }
+        portEXIT_CRITICAL(&s_log_lock);
+    }
+    return s_orig_vprintf ? s_orig_vprintf(fmt, args) : vprintf(fmt, args);
+}
+
+static esp_err_t logs_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/plain");
+    char *out = malloc(LOG_BUF_SIZE + 1);
+    if (!out) {
+        return ESP_ERR_NO_MEM;
+    }
+    portENTER_CRITICAL(&s_log_lock);
+    size_t pos = s_log_pos;
+    memcpy(out, s_log_buf + pos, LOG_BUF_SIZE - pos);
+    memcpy(out + (LOG_BUF_SIZE - pos), s_log_buf, pos);
+    portEXIT_CRITICAL(&s_log_lock);
+    out[LOG_BUF_SIZE] = '\0';
+
+    httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    free(out);
+    return ESP_OK;
+}
+
+static esp_err_t ota_handler(httpd_req_t *req)
+{
+    const esp_partition_t *update_partition = esp_ota_get_next_update_partition(NULL);
+    if (!update_partition) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No OTA partition");
+        return ESP_FAIL;
+    }
+
+    esp_ota_handle_t ota_handle = 0;
+    if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_SIZE_LIMIT, &ota_handle) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_begin failed");
+        return ESP_FAIL;
+    }
+
+    char buf[1024];
+    int remaining = req->content_len;
+    while (remaining > 0) {
+        int recv_len = httpd_req_recv(req, buf, remaining < (int)sizeof(buf) ? remaining : (int)sizeof(buf));
+        if (recv_len <= 0) {
+            if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;
+            }
+            esp_ota_abort(ota_handle);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Receive failed");
+            return ESP_FAIL;
+        }
+        if (esp_ota_write(ota_handle, buf, recv_len) != ESP_OK) {
+            esp_ota_abort(ota_handle);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_write failed");
+            return ESP_FAIL;
+        }
+        remaining -= recv_len;
+    }
+
+    if (esp_ota_end(ota_handle) != ESP_OK || esp_ota_set_boot_partition(update_partition) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA finalize failed");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_sendstr(req, "OTA OK, rebooting...\n");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+    return ESP_OK;
+}
+
 static void start_webserver(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -136,13 +228,28 @@ static void start_webserver(void)
             .handler = stream_handler,
             .user_ctx = NULL
         };
+        httpd_uri_t logs_uri = {
+            .uri = "/logs",
+            .method = HTTP_GET,
+            .handler = logs_handler,
+            .user_ctx = NULL
+        };
+        httpd_uri_t ota_uri = {
+            .uri = "/ota",
+            .method = HTTP_POST,
+            .handler = ota_handler,
+            .user_ctx = NULL
+        };
         httpd_register_uri_handler(server, &stream_uri);
-        ESP_LOGI(TAG, "HTTP MJPEG server started on /stream");
+        httpd_register_uri_handler(server, &logs_uri);
+        httpd_register_uri_handler(server, &ota_uri);
+        ESP_LOGI(TAG, "HTTP server started: /stream, /logs, /ota");
     }
 }
 
 void app_main(void)
 {
+    s_orig_vprintf = esp_log_set_vprintf(log_vprintf);
     ESP_ERROR_CHECK(nvs_flash_init());
     wifi_init_sta();
 
