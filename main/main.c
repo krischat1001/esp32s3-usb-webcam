@@ -267,15 +267,15 @@ void app_main(void)
     s_frame_buf = heap_caps_malloc(s_frame_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     assert(s_frame_buf != NULL);
 
-    uint8_t *xfer_buffer_a = heap_caps_malloc(55 * 1024, MALLOC_CAP_DMA);
-    uint8_t *xfer_buffer_b = heap_caps_malloc(55 * 1024, MALLOC_CAP_DMA);
+    uint8_t *xfer_buffer_a = heap_caps_malloc(32 * 1024, MALLOC_CAP_DMA);
+    uint8_t *xfer_buffer_b = heap_caps_malloc(32 * 1024, MALLOC_CAP_DMA);
     uint8_t *frame_buffer = heap_caps_malloc(s_frame_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     uvc_config_t uvc_config = {
         .frame_width = 640,
         .frame_height = 480,
         .frame_interval = FPS2INTERVAL(15),
-        .xfer_buffer_size = 55 * 1024,
+        .xfer_buffer_size = 32 * 1024,
         .xfer_buffer_a = xfer_buffer_a,
         .xfer_buffer_b = xfer_buffer_b,
         .frame_buffer_size = s_frame_buf_size,
