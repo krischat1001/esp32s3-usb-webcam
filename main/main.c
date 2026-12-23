@@ -180,7 +180,7 @@ static esp_err_t ota_handler(httpd_req_t *req)
     }
 
     esp_ota_handle_t ota_handle = 0;
-    if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_SIZE_LIMIT, &ota_handle) != ESP_OK) {
+    if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_begin failed");
         return ESP_FAIL;
     }
